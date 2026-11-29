@@ -1,13 +1,26 @@
 import os
 import time
+import hashlib
 from omegaconf import OmegaConf
 import torch
-from scripts.evaluation.funcs import load_model_checkpoint, save_videos, batch_ddim_sampling, get_latent_z
+from scripts.evaluation.funcs import load_model_checkpoint, save_videos, batch_ddim_sampling, get_latent_z, sanitize_prompt_filename
 from utils.utils import instantiate_from_config
 from huggingface_hub import hf_hub_download
 from einops import repeat
 import torchvision.transforms as transforms
 from pytorch_lightning import seed_everything
+
+# Pinned upstream revision of Doubiiu/ToonCrafter and the checksum of its model.ckpt (from the HF LFS metadata)
+TOONCRAFTER_REVISION = '7c56c5a23d9f8a9d99398e2a2491fff4bd6cffaf'
+TOONCRAFTER_MODEL_SHA256 = 'e4df5aecd9919af2f41a92912bb6391e03531b269785a7448d87e964462edf53'
+
+
+def sha256_of(path, chunk_size=1 << 20):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(chunk_size), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 from einops import rearrange
 
 class Image2Video():
@@ -30,6 +43,8 @@ class Image2Video():
             print(ckpt_path)
             assert os.path.exists(ckpt_path), "Error: checkpoint Not Found!"
             model = load_model_checkpoint(model, ckpt_path)
+            # fp16 weights: the fp32 checkpoint (~10.5 GB) does not fit into 8 GB of VRAM
+            model = model.half()
             model.eval()
             model_list.append(model)
         self.model_list = model_list
@@ -48,6 +63,19 @@ class Image2Video():
         if steps > 60:
             steps = 60 
         model = self.model_list[gpu_id]
+        try:
+            return self._generate(model, image, prompt, steps, cfg_scale, eta, fs, seed, image2)
+        finally:
+            # always release VRAM, also when generation fails
+            model.cpu()
+            torch.cuda.empty_cache()
+
+    def _generate(self, model, image, prompt, steps, cfg_scale, eta, fs, seed, image2):
+        transform = transforms.Compose([
+            transforms.Resize(min(self.resolution)),
+            transforms.CenterCrop(self.resolution),
+            ])
+        start = time.time()
         model = model.cuda()
         batch_size=1
         channels = model.model.diffusion_model.out_channels
@@ -97,17 +125,13 @@ class Image2Video():
             cond = {"c_crossattn": [imtext_cond], "fs": fs, "c_concat": [img_tensor_repeat]}
             
             ## inference
-            batch_samples = batch_ddim_sampling(model, cond, noise_shape, n_samples=1, ddim_steps=steps, ddim_eta=eta, cfg_scale=cfg_scale, hs=hs)
+            batch_samples = batch_ddim_sampling(model, cond, noise_shape, n_samples=1, ddim_steps=steps, ddim_eta=eta, cfg_scale=cfg_scale, hs=hs, low_vram=True)
 
             ## remove the last frame
             if image2 is None:
                 batch_samples = batch_samples[:,:,:,:-1,...]
             ## b,samples,c,t,h,w
-            prompt_str = prompt.replace("/", "_slash_") if "/" in prompt else prompt
-            prompt_str = prompt_str.replace(" ", "_") if " " in prompt else prompt_str
-            prompt_str=prompt_str[:40]
-            if len(prompt_str) == 0:
-                prompt_str = 'empty_prompt'
+            prompt_str = sanitize_prompt_filename(prompt)
 
         save_videos(batch_samples, self.result_dir, filenames=[prompt_str], fps=self.save_fps)
         print(f"Saved in {prompt_str}. Time used: {(time.time() - start):.2f} seconds")
@@ -122,7 +146,10 @@ class Image2Video():
         for filename in filename_list:
             local_file = os.path.join('./checkpoints/tooncrafter_'+str(self.resolution[1])+'_interp_v1/', filename)
             if not os.path.exists(local_file):
-                hf_hub_download(repo_id=REPO_ID, filename=filename, local_dir='./checkpoints/tooncrafter_'+str(self.resolution[1])+'_interp_v1/', local_dir_use_symlinks=False)
+                hf_hub_download(repo_id=REPO_ID, filename=filename, revision=TOONCRAFTER_REVISION, local_dir='./checkpoints/tooncrafter_'+str(self.resolution[1])+'_interp_v1/', local_dir_use_symlinks=False)
+                if sha256_of(local_file) != TOONCRAFTER_MODEL_SHA256:
+                    os.remove(local_file)
+                    raise RuntimeError(f"Checksum mismatch for {filename} from {REPO_ID}; the file was removed.")
     
     def get_latent_z_with_hidden_states(self, model, videos):
         b, c, t, h, w = videos.shape

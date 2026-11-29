@@ -25,7 +25,7 @@ def get_filelist(data_dir, postfixes):
     return file_list
 
 def load_model_checkpoint(model, ckpt):
-    state_dict = torch.load(ckpt, map_location="cpu")
+    state_dict = torch.load(ckpt, map_location="cpu", weights_only=True)
     if "state_dict" in list(state_dict.keys()):
         state_dict = state_dict["state_dict"]
         try:

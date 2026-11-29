@@ -75,8 +75,16 @@ if __name__ == "__main__":
     parser = get_parser()
     args = parser.parse_args()
 
+    # Listens on localhost only. TOONCRAFTER_HOST=0.0.0.0 exposes the app on the network and
+    # then requires TOONCRAFTER_USER and TOONCRAFTER_PASSWORD. Checked before the model is loaded.
+    host = os.environ.get('TOONCRAFTER_HOST', '127.0.0.1')
+    user, password = os.environ.get('TOONCRAFTER_USER'), os.environ.get('TOONCRAFTER_PASSWORD')
+    auth = (user, password) if user and password else None
+    if host not in ('127.0.0.1', 'localhost') and auth is None:
+        raise SystemExit("Refusing to expose the app without authentication: set TOONCRAFTER_USER and TOONCRAFTER_PASSWORD.")
+
     result_dir = os.path.join('./', 'results')
     dynamicrafter_iface = dynamicrafter_demo(result_dir)
-    dynamicrafter_iface.queue(max_size=12)
-    dynamicrafter_iface.launch(max_threads=1)
-    # dynamicrafter_iface.launch(server_name='0.0.0.0', server_port=80, max_threads=1)
+    # one GPU job at a time, further requests wait in the queue
+    dynamicrafter_iface.queue(max_size=12, default_concurrency_limit=1)
+    dynamicrafter_iface.launch(server_name=host, auth=auth, max_threads=1, inbrowser=True, show_error=True)

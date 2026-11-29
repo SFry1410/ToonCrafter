@@ -1,7 +1,6 @@
-import os, sys, glob
+import os, sys, glob, re
 import numpy as np
 from collections import OrderedDict
-from decord import VideoReader, cpu
 import cv2
 
 import torch
@@ -13,6 +12,9 @@ from einops import rearrange
 
 def batch_ddim_sampling(model, cond, noise_shape, n_samples=1, ddim_steps=50, ddim_eta=1.0,\
                         cfg_scale=1.0, hs=None, temporal_cfg_scale=None, **kwargs):
+    # low_vram: keep only the module that is currently working on the GPU
+    # (conditioning encoders -> UNet sampling -> VAE decoding), for ~8GB cards
+    low_vram = kwargs.pop('low_vram', False)
     ddim_sampler = DDIMSampler(model)
     uncond_type = model.uncond_type
     batch_size = noise_shape[0]
@@ -55,7 +57,18 @@ def batch_ddim_sampling(model, cond, noise_shape, n_samples=1, ddim_steps=50, dd
     x_T = None
     batch_variants = []
 
+    if low_vram:
+        # conditioning is computed; the text/image encoders are not needed anymore
+        model.cond_stage_model.cpu()
+        model.embedder.cpu()
+        model.image_proj_model.cpu()
+        torch.cuda.empty_cache()
+
     for _ in range(n_samples):
+        if low_vram:
+            model.first_stage_model.cpu()
+            model.model.cuda()
+            torch.cuda.empty_cache()
         if ddim_sampler is not None:
             kwargs.update({"clean_cond": True})
             samples, _ = ddim_sampler.sample(S=ddim_steps,
@@ -74,6 +87,11 @@ def batch_ddim_sampling(model, cond, noise_shape, n_samples=1, ddim_steps=50, dd
                                             guidance_rescale=guidance_rescale,
                                             **kwargs
                                             )
+        if low_vram:
+            # sampling done: swap the UNet for the VAE decoder
+            model.model.cpu()
+            torch.cuda.empty_cache()
+            model.first_stage_model.cuda()
         ## reconstruct from latent to pixel space
         batch_images = model.decode_first_stage(samples, **additional_decode_kwargs)
 
@@ -110,9 +128,17 @@ def get_dirlist(path):
     return list
 
 
+def sanitize_prompt_filename(prompt, max_len=40):
+    """Turn free text into a safe file stem: no path separators, drive letters or dots."""
+    stem = re.sub(r'[^\w\-]+', '_', prompt).strip('_')[:max_len]
+    return stem if stem else 'empty_prompt'
+
+
 def load_model_checkpoint(model, ckpt):
     def load_checkpoint(model, ckpt, full_strict):
-        state_dict = torch.load(ckpt, map_location="cpu")
+        # weights_only=True: refuse to unpickle arbitrary code from the checkpoint file
+        # mmap=True: read tensors lazily from disk instead of holding a second full copy in RAM
+        state_dict = torch.load(ckpt, map_location="cpu", weights_only=True, mmap=True)
         if "state_dict" in list(state_dict.keys()):
             state_dict = state_dict["state_dict"]
             try:
@@ -159,6 +185,7 @@ def load_video_batch(filepath_list, frame_stride, video_size=(256,256), video_fr
     1. video_frames=-1 means to take all the frames (with fs=1)
     2. when the total video frames is less than required, padding strategy will be used (repeated last frame)
     '''
+    from decord import VideoReader, cpu  # optional dependency, only needed for video inputs
     fps_list = []
     batch_tensor = []
     assert frame_stride > 0, "valid frame stride should be a positive interge!"
@@ -193,6 +220,7 @@ def load_video_batch(filepath_list, frame_stride, video_size=(256,256), video_fr
 
 from PIL import Image
 def load_image_batch(filepath_list, image_size=(256,256)):
+    from decord import VideoReader, cpu  # optional dependency, only needed for video inputs
     batch_tensor = []
     for filepath in filepath_list:
         _, filename = os.path.split(filepath)

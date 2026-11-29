@@ -81,7 +81,7 @@ class AutoencoderKL(pl.LightningModule):
         self.save_decode_samples = 2048
 
     def init_from_ckpt(self, path, ignore_keys=list()):
-        sd = torch.load(path, map_location="cpu")
+        sd = torch.load(path, map_location="cpu", weights_only=True)
         try:
             self._cur_epoch = sd['epoch']
             sd = sd["state_dict"]
