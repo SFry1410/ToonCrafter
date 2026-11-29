@@ -34,6 +34,7 @@ from lvdm.common import (
 )
 import math
 from lvdm.models.autoencoder_dualref import VideoDecoder
+from lvdm.models.spatial_tiling import decode_spatially_tiled
 __conditioning_keys__ = {'concat': 'c_concat',
                          'crossattn': 'c_crossattn',
                          'adm': 'y'}
@@ -510,6 +511,9 @@ class LatentDiffusion(DDPM):
         self.logdir = logdir
         self.rand_cond_frame = rand_cond_frame
         self.en_and_decode_n_samples_a_time = en_and_decode_n_samples_a_time
+        # latent-pixel tile size for spatially tiled VAE decoding (None = off); all frames stay together
+        self.spatial_tile_size = None
+        self.spatial_tile_overlap = 8
 
         try:
             self.num_downs = len(first_stage_config.params.ddconfig.ch_mult) - 1
@@ -652,8 +656,15 @@ class LatentDiffusion(DDPM):
         else:
             reshape_back = False
 
-        z = 1. / self.scale_factor * z 
-        if not self.perframe_ae: 
+        z = 1. / self.scale_factor * z
+        if self.spatial_tile_size is not None and reshape_back and isinstance(self.first_stage_model.decoder, VideoDecoder):
+            # tiles only in space: splitting along frames would break the temporal mixing of the decoder
+            with torch.autocast("cuda", enabled=True):
+                results = decode_spatially_tiled(
+                    self.first_stage_model, z, timesteps=t, ref_context=kwargs.get('ref_context'),
+                    tile=self.spatial_tile_size, overlap=self.spatial_tile_overlap,
+                )
+        elif not self.perframe_ae:
             results = self.first_stage_model.decode(z, **kwargs)
         else:
 

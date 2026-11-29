@@ -46,8 +46,10 @@ class Image2Video():
             # fp16 weights: the fp32 checkpoint (~10.5 GB) does not fit into 8 GB of VRAM
             model = model.half()
             model.eval()
-            # decode 2 latent frames per VAE call instead of all 16 at once (peak VRAM ~8x lower)
-            model.en_and_decode_n_samples_a_time = 2
+            # decode the VAE in 24x24 latent tiles (all 16 frames per tile) to lower peak VRAM without
+            # breaking temporal consistency; splitting along frames caused visibly joined frames
+            model.spatial_tile_size = 24
+            model.spatial_tile_overlap = 8
             model_list.append(model)
         self.model_list = model_list
         self.save_fps = 8
