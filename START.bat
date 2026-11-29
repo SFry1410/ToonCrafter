@@ -9,8 +9,8 @@ if not exist "%PYEXE%" (
     exit /b 1
 )
 
-rem weniger VRAM-Fragmentierung (wird ignoriert, falls die Plattform es nicht unterstuetzt)
-set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+rem Triton gibt es unter Windows nicht; xformers ueberspringt dann den Import-Versuch
+set XFORMERS_FORCE_DISABLE_TRITON=1
 
 echo ToonCrafter wird gestartet... (erster Start laedt einmalig ~4 GB Encoder-Gewichte)
 "%PYEXE%" -u gradio_app.py 2>&1 | powershell -NoProfile -Command "$input | Tee-Object -FilePath '%~dp0app.log'"

@@ -55,7 +55,7 @@ class Image2Video():
         noise_shape = [batch_size, channels, frames, h, w]
 
         # text cond
-        with torch.no_grad(), torch.cuda.amp.autocast():
+        with torch.no_grad(), torch.amp.autocast('cuda'):
             text_emb = model.get_learned_conditioning([prompt])
 
             # img cond

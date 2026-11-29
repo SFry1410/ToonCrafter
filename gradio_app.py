@@ -1,5 +1,8 @@
 import os, argparse
 import sys
+import warnings
+# timm's deprecation notice comes from a third-party import (open_clip), not from this repo
+warnings.filterwarnings("ignore", message="Importing from timm.models.layers is deprecated", category=FutureWarning)
 import gradio as gr
 from scripts.gradio.i2v_test_application import Image2Video
 sys.path.insert(1, os.path.join(sys.path[0], 'lvdm'))
