@@ -46,29 +46,28 @@ class Image2Video():
             # fp16 weights: the fp32 checkpoint (~10.5 GB) does not fit into 8 GB of VRAM
             model = model.half()
             model.eval()
+            # decode 2 latent frames per VAE call instead of all 16 at once (peak VRAM ~8x lower)
+            model.en_and_decode_n_samples_a_time = 2
             model_list.append(model)
         self.model_list = model_list
         self.save_fps = 8
 
     def get_image(self, image, prompt, steps=50, cfg_scale=7.5, eta=1.0, fs=3, seed=123, image2=None):
         seed_everything(seed)
-        transform = transforms.Compose([
-            transforms.Resize(min(self.resolution)),
-            transforms.CenterCrop(self.resolution),
-            ])
-        torch.cuda.empty_cache()
         print('start:', prompt, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(time.time())))
-        start = time.time()
         gpu_id=0
         if steps > 60:
-            steps = 60 
+            steps = 60
         model = self.model_list[gpu_id]
         try:
             return self._generate(model, image, prompt, steps, cfg_scale, eta, fs, seed, image2)
         finally:
-            # always release VRAM, also when generation fails
-            model.cpu()
-            torch.cuda.empty_cache()
+            # always release VRAM, also when generation fails; a CUDA error here must not hide the original one
+            try:
+                model.cpu()
+                torch.cuda.empty_cache()
+            except RuntimeError as e:
+                print('warning: could not move model to CPU after failure:', e)
 
     def _generate(self, model, image, prompt, steps, cfg_scale, eta, fs, seed, image2):
         transform = transforms.Compose([
